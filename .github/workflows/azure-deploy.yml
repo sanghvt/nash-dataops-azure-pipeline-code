@@ -57,6 +57,7 @@ jobs:
               --workspace-name "$WORKSPACE_NAME" \
               --name "$NOTEBOOK_NAME" \
               --file "@$notebook" \
+              --spark-pool-name "sparkpool" \
               --only-show-errors || echo "Notebook $NOTEBOOK_NAME import completed"
           done
 

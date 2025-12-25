@@ -1,10 +1,14 @@
-# Synapse Spark Notebook: Load Data to Azure SQL
-# Migrated from AWS Glue: glue_load_data_to_redshift.py
-#
-# This notebook loads processed data to Azure SQL Database:
-# - Reads processed data from ADLS Gen2
-# - Adds load_timestamp column
-# - Writes to Azure SQL Database via JDBC
+# Databricks notebook source
+# MAGIC %md
+# MAGIC # Synapse Spark Notebook: Load Data to Azure SQL
+# MAGIC Migrated from AWS Glue: glue_load_data_to_redshift.py
+# MAGIC
+# MAGIC This notebook loads processed data to Azure SQL Database:
+# MAGIC - Reads processed data from ADLS Gen2
+# MAGIC - Adds load_timestamp column
+# MAGIC - Writes to Azure SQL Database via JDBC
+
+# COMMAND ----------
 
 from pyspark.sql import SparkSession
 from pyspark.sql.functions import current_timestamp
@@ -14,7 +18,12 @@ import logging
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
 
-# --- Notebook Parameters ---
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## Notebook Parameters
+
+# COMMAND ----------
 try:
     storage_account_name = getArgument("storage_account_name")
     sql_server = getArgument("sql_server")
@@ -34,17 +43,34 @@ except:
     sql_username = "sqladmin"
     sql_password = "YourPassword123!"
 
-# --- Configuration ---
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## Configuration
+
+# COMMAND ----------
+
 processed_container = "processed"
 processed_data_path = f"abfss://{processed_container}@{storage_account_name}.dfs.core.windows.net/fhvhv_trips/"
 
 # JDBC URL for Azure SQL Database
 jdbc_url = f"jdbc:sqlserver://{sql_server}:1433;database={sql_database};encrypt=true;trustServerCertificate=false;hostNameInCertificate=*.database.windows.net;loginTimeout=30;"
 
-# --- Initialize Spark Session ---
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## Initialize Spark Session
+
+# COMMAND ----------
+
 spark = SparkSession.builder.getOrCreate()
 
-# --- Load Processed Data ---
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## Load Processed Data
+
+# COMMAND ----------
 logger.info(f"Reading processed data from: {processed_data_path}")
 
 processed_df = spark.read.option("header", "true").csv(processed_data_path)
@@ -59,7 +85,12 @@ processed_df.printSchema()
 record_count = processed_df.count()
 logger.info(f"Loading {record_count} records to Azure SQL table {sql_schema}.{sql_table}")
 
-# --- Write to Azure SQL Database ---
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## Write to Azure SQL Database
+
+# COMMAND ----------
 logger.info(f"Writing data to Azure SQL table: {sql_schema}.{sql_table}")
 
 try:

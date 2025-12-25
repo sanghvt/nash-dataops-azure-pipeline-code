@@ -1,11 +1,15 @@
-# Synapse Spark Notebook: Validate Data
-# Migrated from AWS Glue: glue_validate_data.py
-#
-# This notebook validates processed data before loading to Azure SQL:
-# - Reads processed trip data from ADLS Gen2
-# - Validates PULocationID and DOLocationID against master lookup
-# - Writes failed records to validation failures container
-# - Raises exception if validation fails
+# Databricks notebook source
+# MAGIC %md
+# MAGIC # Synapse Spark Notebook: Validate Data
+# MAGIC Migrated from AWS Glue: glue_validate_data.py
+# MAGIC
+# MAGIC This notebook validates processed data before loading to Azure SQL:
+# MAGIC - Reads processed trip data from ADLS Gen2
+# MAGIC - Validates PULocationID and DOLocationID against master lookup
+# MAGIC - Writes failed records to validation failures container
+# MAGIC - Raises exception if validation fails
+
+# COMMAND ----------
 
 from pyspark.sql import SparkSession
 from pyspark.sql.functions import col, lit
@@ -15,13 +19,24 @@ import logging
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
 
-# --- Notebook Parameters ---
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## Notebook Parameters
+
+# COMMAND ----------
 try:
     storage_account_name = getArgument("storage_account_name")
 except:
     storage_account_name = "stadataopsdev"
 
-# --- Configuration ---
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## Configuration
+
+# COMMAND ----------
+
 raw_container = "raw"
 processed_container = "processed"
 validation_container = "validation-failures"
@@ -35,10 +50,23 @@ logger.info(f"Starting data validation for data in: {processed_data_path}")
 logger.info(f"Master taxi zone data location: {taxi_zones_path}")
 logger.info(f"Validation failure output path: {failure_output_path}")
 
-# --- Initialize Spark Session ---
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## Initialize Spark Session
+
+# COMMAND ----------
+
 spark = SparkSession.builder.getOrCreate()
 
-# --- Data Loading ---
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## Data Loading
+# MAGIC Load the processed trip data and taxi zone lookup table
+
+# COMMAND ----------
+
 # Load the processed trip data from ADLS Gen2
 try:
     logger.info("Loading processed FHVHV trip data...")
@@ -60,7 +88,14 @@ except Exception as e:
     logger.error(f"Error loading taxi zone lookup data from {taxi_zones_path}.")
     raise e
 
-# --- Validation Logic ---
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## Validation Logic
+# MAGIC Check if PULocationID and DOLocationID exist in master zone lookup
+
+# COMMAND ----------
+
 logger.info("Performing validation checks...")
 
 # Rule 1: PULocationID must exist in the master zone lookup table
@@ -82,7 +117,13 @@ invalid_dropoff_locations_df = processed_trip_df.join(
 # Combine all invalid records into a single DataFrame
 invalid_records_df = invalid_pickup_locations_df.unionByName(invalid_dropoff_locations_df).distinct()
 
-# --- Validation Outcome ---
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## Validation Outcome
+# MAGIC Determine if validation passed or failed and handle results
+
+# COMMAND ----------
 invalid_count = invalid_records_df.count()
 
 if invalid_count > 0:

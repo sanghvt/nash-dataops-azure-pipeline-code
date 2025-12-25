@@ -1,213 +1,194 @@
 {
-  "name": "synapse_process_raw_data",
-  "properties": {
-    "nbformat": 4,
-    "nbformat_minor": 2,
-    "bigDataPool": {
-      "referenceName": "sparkpool",
-      "type": "BigDataPoolReference"
+  "metadata": {
+    "kernelspec": {
+      "name": "synapse_pyspark",
+      "display_name": "Synapse PySpark"
     },
-    "sessionProperties": {
-      "driverMemory": "28g",
-      "driverCores": 4,
-      "executorMemory": "28g",
-      "executorCores": 4,
-      "numExecutors": 2,
-      "conf": {
-        "spark.dynamicAllocation.enabled": "false",
-        "spark.dynamicAllocation.minExecutors": "2",
-        "spark.dynamicAllocation.maxExecutors": "2"
-      }
+    "language_info": {
+      "name": "python"
     },
-    "metadata": {
-      "kernelspec": {
-        "name": "synapse_pyspark",
-        "display_name": "Synapse PySpark"
-      },
-      "language_info": {
-        "name": "python"
-      },
-      "description": "Process raw NYC FHV trip data - enriches with geographic and temporal dimensions"
+    "description": "Process raw NYC FHV trip data - enriches with geographic and temporal dimensions"
+  },
+  "nbformat": 4,
+  "nbformat_minor": 2,
+  "cells": [
+    {
+      "cell_type": "markdown",
+      "metadata": {},
+      "source": [
+        "# Synapse Spark Notebook: Process Raw Data\n",
+        "Migrated from AWS Glue: glue_process_raw_data.py\n",
+        "\n",
+        "This notebook processes raw NYC FHV (For-Hire Vehicle) trip data:\n",
+        "- Reads raw Parquet files from ADLS Gen2\n",
+        "- Joins with taxi zone lookup CSV for geographic enrichment\n",
+        "- Adds temporal dimensions (pickup_year, pickup_month)\n",
+        "- Filters invalid records and sanitizes partition columns\n",
+        "- Writes processed data to ADLS Gen2 in partitioned CSV format"
+      ]
     },
-    "cells": [
-      {
-        "cell_type": "markdown",
-        "metadata": {},
-        "source": [
-          "# Synapse Spark Notebook: Process Raw Data\n",
-          "Migrated from AWS Glue: glue_process_raw_data.py\n",
-          "\n",
-          "This notebook processes raw NYC FHV (For-Hire Vehicle) trip data:\n",
-          "- Reads raw Parquet files from ADLS Gen2\n",
-          "- Joins with taxi zone lookup CSV for geographic enrichment\n",
-          "- Adds temporal dimensions (pickup_year, pickup_month)\n",
-          "- Filters invalid records and sanitizes partition columns\n",
-          "- Writes processed data to ADLS Gen2 in partitioned CSV format"
-        ]
+    {
+      "cell_type": "code",
+      "metadata": {},
+      "source": [
+        "from pyspark.sql import SparkSession\n",
+        "from pyspark.sql.functions import col, to_date, year, month, lit, regexp_replace\n",
+        "import logging\n",
+        "\n",
+        "# Configure logging\n",
+        "logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')\n",
+        "logger = logging.getLogger(__name__)"
+      ],
+      "outputs": [],
+      "execution_count": null
+    },
+    {
+      "cell_type": "code",
+      "metadata": {
+        "tags": ["parameters"]
       },
-      {
-        "cell_type": "code",
-        "metadata": {},
-        "source": [
-          "from pyspark.sql import SparkSession\n",
-          "from pyspark.sql.functions import col, to_date, year, month, lit, regexp_replace\n",
-          "import logging\n",
-          "\n",
-          "# Configure logging\n",
-          "logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')\n",
-          "logger = logging.getLogger(__name__)"
-        ],
-        "outputs": [],
-        "execution_count": null
-      },
-      {
-        "cell_type": "code",
-        "metadata": {
-          "tags": ["parameters"]
-        },
-        "source": [
-          "# --- Notebook Parameters ---\n",
-          "# These parameters are passed from Synapse Pipeline\n",
-          "storage_account_name = \"stadataopsdev\""
-        ],
-        "outputs": [],
-        "execution_count": null
-      },
-      {
-        "cell_type": "code",
-        "metadata": {},
-        "source": [
-          "# --- Configuration ---\n",
-          "# ADLS Gen2 paths (Azure equivalent of S3)\n",
-          "raw_container = \"raw\"\n",
-          "processed_container = \"processed\"\n",
-          "\n",
-          "base_path = f\"abfss://{raw_container}@{storage_account_name}.dfs.core.windows.net\"\n",
-          "taxi_zones_path = f\"{base_path}/taxi_zone_lookup.csv\"\n",
-          "raw_trips_path = f\"{base_path}/fhvhv_trips/\"\n",
-          "output_path = f\"abfss://{processed_container}@{storage_account_name}.dfs.core.windows.net/fhvhv_trips/\"\n",
-          "\n",
-          "print(f\"Raw trips path: {raw_trips_path}\")\n",
-          "print(f\"Output path: {output_path}\")"
-        ],
-        "outputs": [],
-        "execution_count": null
-      },
-      {
-        "cell_type": "code",
-        "metadata": {},
-        "source": [
-          "# --- Data Loading ---\n",
-          "logger.info(f\"Loading raw trip data from: {raw_trips_path}\")\n",
-          "raw_trip_df = spark.read.parquet(raw_trips_path)\n",
-          "\n",
-          "logger.info(f\"Loading taxi zone lookup data from: {taxi_zones_path}\")\n",
-          "zones_df = spark.read.option(\"header\", \"true\").csv(taxi_zones_path)\n",
-          "\n",
-          "print(f\"Raw trip records: {raw_trip_df.count()}\")\n",
-          "print(f\"Taxi zones: {zones_df.count()}\")"
-        ],
-        "outputs": [],
-        "execution_count": null
-      },
-      {
-        "cell_type": "code",
-        "metadata": {},
-        "source": [
-          "# --- Data Transformation ---\n",
-          "# Create pickup zone DataFrame with renamed columns\n",
-          "pu_zones_df = zones_df.withColumnRenamed(\"LocationID\", \"PULocationID\") \\\n",
-          "                      .withColumnRenamed(\"Borough\", \"PU_Borough\") \\\n",
-          "                      .withColumnRenamed(\"Zone\", \"PU_Zone\") \\\n",
-          "                      .withColumnRenamed(\"service_zone\", \"PU_service_zone\")\n",
-          "\n",
-          "# Create dropoff zone DataFrame with renamed columns\n",
-          "do_zones_df = zones_df.withColumnRenamed(\"LocationID\", \"DOLocationID\") \\\n",
-          "                      .withColumnRenamed(\"Borough\", \"DO_Borough\") \\\n",
-          "                      .withColumnRenamed(\"Zone\", \"DO_Zone\") \\\n",
-          "                      .withColumnRenamed(\"service_zone\", \"DO_service_zone\")\n",
-          "\n",
-          "# Join trip data with pickup zones\n",
-          "enriched_df = raw_trip_df.join(\n",
-          "    pu_zones_df,\n",
-          "    raw_trip_df[\"PULocationID\"] == pu_zones_df[\"PULocationID\"],\n",
-          "    \"left\"\n",
-          ").drop(pu_zones_df[\"PULocationID\"])\n",
-          "\n",
-          "# Join with dropoff zones\n",
-          "enriched_df = enriched_df.join(\n",
-          "    do_zones_df,\n",
-          "    enriched_df[\"DOLocationID\"] == do_zones_df[\"DOLocationID\"],\n",
-          "    \"left\"\n",
-          ").drop(do_zones_df[\"DOLocationID\"])"
-        ],
-        "outputs": [],
-        "execution_count": null
-      },
-      {
-        "cell_type": "code",
-        "metadata": {},
-        "source": [
-          "# --- Data Validation and Filtering ---\n",
-          "pre_filter_count = enriched_df.count()\n",
-          "logger.info(f\"Total records after joins: {pre_filter_count}\")\n",
-          "\n",
-          "# Filter out records with null borough values\n",
-          "enriched_df = enriched_df.filter(\n",
-          "    col(\"PU_Borough\").isNotNull() & col(\"DO_Borough\").isNotNull()\n",
-          ")\n",
-          "\n",
-          "post_filter_count = enriched_df.count()\n",
-          "logger.info(f\"Records dropped due to invalid LocationID: {pre_filter_count - post_filter_count}\")\n",
-          "logger.info(f\"Total valid records to be stored: {post_filter_count}\")"
-        ],
-        "outputs": [],
-        "execution_count": null
-      },
-      {
-        "cell_type": "code",
-        "metadata": {},
-        "source": [
-          "# --- Data Cleaning and Partitioning ---\n",
-          "# Add date and temporal columns\n",
-          "df_with_partitions = enriched_df.withColumn(\"pickup_date\", to_date(col(\"pickup_datetime\")))\n",
-          "df_with_partitions = df_with_partitions.withColumn(\"pickup_year\", year(col(\"pickup_date\"))) \\\n",
-          "                                       .withColumn(\"pickup_month\", month(col(\"pickup_date\")))\n",
-          "\n",
-          "# Filter out records where partition key values are null or empty\n",
-          "final_df = df_with_partitions.filter(\n",
-          "    col(\"pickup_year\").isNotNull() &\n",
-          "    col(\"pickup_month\").isNotNull() &\n",
-          "    col(\"PU_Borough\").isNotNull() & (col(\"PU_Borough\") != \"\") &\n",
-          "    col(\"PU_Zone\").isNotNull() & (col(\"PU_Zone\") != \"\")\n",
-          ")\n",
-          "\n",
-          "# Sanitize string-based partition columns to remove special characters\n",
-          "final_df = final_df.withColumn(\"PU_Borough_sanitized\", regexp_replace(col(\"PU_Borough\"), r\"[^a-zA-Z0-9 ]\", \"_\")) \\\n",
-          "                   .withColumn(\"PU_Zone_sanitized\", regexp_replace(col(\"PU_Zone\"), r\"[^a-zA-Z0-9 ]\", \"_\"))\n",
-          "\n",
-          "logger.info(f\"Final record count after all cleaning: {final_df.count()}\")"
-        ],
-        "outputs": [],
-        "execution_count": null
-      },
-      {
-        "cell_type": "code",
-        "metadata": {},
-        "source": [
-          "# --- Data Storage ---\n",
-          "# Write the processed and validated data to ADLS Gen2, partitioned by the sanitized columns\n",
-          "logger.info(f\"Writing processed data to: {output_path}\")\n",
-          "final_df.write \\\n",
-          "    .mode(\"overwrite\") \\\n",
-          "    .partitionBy(\"pickup_year\", \"pickup_month\", \"PU_Borough_sanitized\", \"PU_Zone_sanitized\") \\\n",
-          "    .csv(output_path, header=True)\n",
-          "\n",
-          "logger.info(\"Process raw data job completed successfully.\")"
-        ],
-        "outputs": [],
-        "execution_count": null
-      }
-    ]
-  }
+      "source": [
+        "# --- Notebook Parameters ---\n",
+        "# These parameters are passed from Synapse Pipeline\n",
+        "storage_account_name = \"stadataopsdev\""
+      ],
+      "outputs": [],
+      "execution_count": null
+    },
+    {
+      "cell_type": "code",
+      "metadata": {},
+      "source": [
+        "# --- Configuration ---\n",
+        "# ADLS Gen2 paths (Azure equivalent of S3)\n",
+        "raw_container = \"raw\"\n",
+        "processed_container = \"processed\"\n",
+        "\n",
+        "base_path = f\"abfss://{raw_container}@{storage_account_name}.dfs.core.windows.net\"\n",
+        "taxi_zones_path = f\"{base_path}/taxi_zone_lookup.csv\"\n",
+        "raw_trips_path = f\"{base_path}/fhvhv_trips/\"\n",
+        "output_path = f\"abfss://{processed_container}@{storage_account_name}.dfs.core.windows.net/fhvhv_trips/\"\n",
+        "\n",
+        "print(f\"Raw trips path: {raw_trips_path}\")\n",
+        "print(f\"Output path: {output_path}\")"
+      ],
+      "outputs": [],
+      "execution_count": null
+    },
+    {
+      "cell_type": "code",
+      "metadata": {},
+      "source": [
+        "# --- Data Loading ---\n",
+        "logger.info(f\"Loading raw trip data from: {raw_trips_path}\")\n",
+        "raw_trip_df = spark.read.parquet(raw_trips_path)\n",
+        "\n",
+        "logger.info(f\"Loading taxi zone lookup data from: {taxi_zones_path}\")\n",
+        "zones_df = spark.read.option(\"header\", \"true\").csv(taxi_zones_path)\n",
+        "\n",
+        "print(f\"Raw trip records: {raw_trip_df.count()}\")\n",
+        "print(f\"Taxi zones: {zones_df.count()}\")"
+      ],
+      "outputs": [],
+      "execution_count": null
+    },
+    {
+      "cell_type": "code",
+      "metadata": {},
+      "source": [
+        "# --- Data Transformation ---\n",
+        "# Create pickup zone DataFrame with renamed columns\n",
+        "pu_zones_df = zones_df.withColumnRenamed(\"LocationID\", \"PULocationID\") \\\n",
+        "                      .withColumnRenamed(\"Borough\", \"PU_Borough\") \\\n",
+        "                      .withColumnRenamed(\"Zone\", \"PU_Zone\") \\\n",
+        "                      .withColumnRenamed(\"service_zone\", \"PU_service_zone\")\n",
+        "\n",
+        "# Create dropoff zone DataFrame with renamed columns\n",
+        "do_zones_df = zones_df.withColumnRenamed(\"LocationID\", \"DOLocationID\") \\\n",
+        "                      .withColumnRenamed(\"Borough\", \"DO_Borough\") \\\n",
+        "                      .withColumnRenamed(\"Zone\", \"DO_Zone\") \\\n",
+        "                      .withColumnRenamed(\"service_zone\", \"DO_service_zone\")\n",
+        "\n",
+        "# Join trip data with pickup zones\n",
+        "enriched_df = raw_trip_df.join(\n",
+        "    pu_zones_df,\n",
+        "    raw_trip_df[\"PULocationID\"] == pu_zones_df[\"PULocationID\"],\n",
+        "    \"left\"\n",
+        ").drop(pu_zones_df[\"PULocationID\"])\n",
+        "\n",
+        "# Join with dropoff zones\n",
+        "enriched_df = enriched_df.join(\n",
+        "    do_zones_df,\n",
+        "    enriched_df[\"DOLocationID\"] == do_zones_df[\"DOLocationID\"],\n",
+        "    \"left\"\n",
+        ").drop(do_zones_df[\"DOLocationID\"])"
+      ],
+      "outputs": [],
+      "execution_count": null
+    },
+    {
+      "cell_type": "code",
+      "metadata": {},
+      "source": [
+        "# --- Data Validation and Filtering ---\n",
+        "pre_filter_count = enriched_df.count()\n",
+        "logger.info(f\"Total records after joins: {pre_filter_count}\")\n",
+        "\n",
+        "# Filter out records with null borough values\n",
+        "enriched_df = enriched_df.filter(\n",
+        "    col(\"PU_Borough\").isNotNull() & col(\"DO_Borough\").isNotNull()\n",
+        ")\n",
+        "\n",
+        "post_filter_count = enriched_df.count()\n",
+        "logger.info(f\"Records dropped due to invalid LocationID: {pre_filter_count - post_filter_count}\")\n",
+        "logger.info(f\"Total valid records to be stored: {post_filter_count}\")"
+      ],
+      "outputs": [],
+      "execution_count": null
+    },
+    {
+      "cell_type": "code",
+      "metadata": {},
+      "source": [
+        "# --- Data Cleaning and Partitioning ---\n",
+        "# Add date and temporal columns\n",
+        "df_with_partitions = enriched_df.withColumn(\"pickup_date\", to_date(col(\"pickup_datetime\")))\n",
+        "df_with_partitions = df_with_partitions.withColumn(\"pickup_year\", year(col(\"pickup_date\"))) \\\n",
+        "                                       .withColumn(\"pickup_month\", month(col(\"pickup_date\")))\n",
+        "\n",
+        "# Filter out records where partition key values are null or empty\n",
+        "final_df = df_with_partitions.filter(\n",
+        "    col(\"pickup_year\").isNotNull() &\n",
+        "    col(\"pickup_month\").isNotNull() &\n",
+        "    col(\"PU_Borough\").isNotNull() & (col(\"PU_Borough\") != \"\") &\n",
+        "    col(\"PU_Zone\").isNotNull() & (col(\"PU_Zone\") != \"\")\n",
+        ")\n",
+        "\n",
+        "# Sanitize string-based partition columns to remove special characters\n",
+        "final_df = final_df.withColumn(\"PU_Borough_sanitized\", regexp_replace(col(\"PU_Borough\"), r\"[^a-zA-Z0-9 ]\", \"_\")) \\\n",
+        "                   .withColumn(\"PU_Zone_sanitized\", regexp_replace(col(\"PU_Zone\"), r\"[^a-zA-Z0-9 ]\", \"_\"))\n",
+        "\n",
+        "logger.info(f\"Final record count after all cleaning: {final_df.count()}\")"
+      ],
+      "outputs": [],
+      "execution_count": null
+    },
+    {
+      "cell_type": "code",
+      "metadata": {},
+      "source": [
+        "# --- Data Storage ---\n",
+        "# Write the processed and validated data to ADLS Gen2, partitioned by the sanitized columns\n",
+        "logger.info(f\"Writing processed data to: {output_path}\")\n",
+        "final_df.write \\\n",
+        "    .mode(\"overwrite\") \\\n",
+        "    .partitionBy(\"pickup_year\", \"pickup_month\", \"PU_Borough_sanitized\", \"PU_Zone_sanitized\") \\\n",
+        "    .csv(output_path, header=True)\n",
+        "\n",
+        "logger.info(\"Process raw data job completed successfully.\")"
+      ],
+      "outputs": [],
+      "execution_count": null
+    }
+  ]
 }

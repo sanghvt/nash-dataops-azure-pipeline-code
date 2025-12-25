@@ -1,12 +1,16 @@
-# Synapse Spark Notebook: Process Raw Data
-# Migrated from AWS Glue: glue_process_raw_data.py
-#
-# This notebook processes raw NYC FHV (For-Hire Vehicle) trip data:
-# - Reads raw Parquet files from ADLS Gen2
-# - Joins with taxi zone lookup CSV for geographic enrichment
-# - Adds temporal dimensions (pickup_year, pickup_month)
-# - Filters invalid records and sanitizes partition columns
-# - Writes processed data to ADLS Gen2 in partitioned CSV format
+# Databricks notebook source
+# MAGIC %md
+# MAGIC # Synapse Spark Notebook: Process Raw Data
+# MAGIC Migrated from AWS Glue: glue_process_raw_data.py
+# MAGIC
+# MAGIC This notebook processes raw NYC FHV (For-Hire Vehicle) trip data:
+# MAGIC - Reads raw Parquet files from ADLS Gen2
+# MAGIC - Joins with taxi zone lookup CSV for geographic enrichment
+# MAGIC - Adds temporal dimensions (pickup_year, pickup_month)
+# MAGIC - Filters invalid records and sanitizes partition columns
+# MAGIC - Writes processed data to ADLS Gen2 in partitioned CSV format
+
+# COMMAND ----------
 
 from pyspark.sql import SparkSession
 from pyspark.sql.functions import col, to_date, year, month, lit, regexp_replace
@@ -16,10 +20,15 @@ import logging
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
 
-# --- Notebook Parameters ---
-# These parameters are passed from Synapse Pipeline
-# In Synapse notebooks, use: storage_account_name = getArgument("storage_account_name")
-# For local testing, set default values
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## Notebook Parameters
+# MAGIC These parameters are passed from Synapse Pipeline
+# MAGIC In Synapse notebooks, use: storage_account_name = getArgument("storage_account_name")
+# MAGIC For local testing, set default values
+
+# COMMAND ----------
 
 # Get parameters from pipeline (Synapse-specific)
 try:
@@ -28,8 +37,13 @@ except:
     # Default for local testing
     storage_account_name = "stadataopsdev"
 
-# --- Configuration ---
-# ADLS Gen2 paths (Azure equivalent of S3)
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## Configuration
+# MAGIC ADLS Gen2 paths (Azure equivalent of S3)
+
+# COMMAND ----------
 raw_container = "raw"
 processed_container = "processed"
 
@@ -38,18 +52,36 @@ taxi_zones_path = f"{base_path}/taxi_zone_lookup.csv"
 raw_trips_path = f"{base_path}/fhvhv_trips/"
 output_path = f"abfss://{processed_container}@{storage_account_name}.dfs.core.windows.net/fhvhv_trips/"
 
-# --- Initialize Spark Session ---
-# In Synapse notebooks, spark session is already available
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## Initialize Spark Session
+# MAGIC In Synapse notebooks, spark session is already available
+
+# COMMAND ----------
+
 spark = SparkSession.builder.getOrCreate()
 
-# --- Data Loading ---
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## Data Loading
+
+# COMMAND ----------
 logger.info(f"Loading raw trip data from: {raw_trips_path}")
 raw_trip_df = spark.read.parquet(raw_trips_path)
 
 logger.info(f"Loading taxi zone lookup data from: {taxi_zones_path}")
 zones_df = spark.read.option("header", "true").csv(taxi_zones_path)
 
-# --- Data Transformation ---
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## Data Transformation
+# MAGIC Create pickup and dropoff zone DataFrames and join with trip data
+
+# COMMAND ----------
+
 # Create pickup zone DataFrame with renamed columns
 pu_zones_df = zones_df.withColumnRenamed("LocationID", "PULocationID") \
                       .withColumnRenamed("Borough", "PU_Borough") \
@@ -76,7 +108,13 @@ enriched_df = enriched_df.join(
     "left"
 ).drop(do_zones_df["DOLocationID"])
 
-# --- Data Validation and Filtering ---
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## Data Validation and Filtering
+# MAGIC Filter out records with null borough values
+
+# COMMAND ----------
 pre_filter_count = enriched_df.count()
 logger.info(f"Total records after joins: {pre_filter_count}")
 
@@ -89,7 +127,14 @@ post_filter_count = enriched_df.count()
 logger.info(f"Records dropped due to invalid LocationID: {pre_filter_count - post_filter_count}")
 logger.info(f"Total valid records to be stored: {post_filter_count}")
 
-# --- Data Cleaning and Partitioning ---
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## Data Cleaning and Partitioning
+# MAGIC Add date/temporal columns and sanitize partition columns
+
+# COMMAND ----------
+
 # Add date and temporal columns
 df_with_partitions = enriched_df.withColumn("pickup_date", to_date(col("pickup_datetime")))
 df_with_partitions = df_with_partitions.withColumn("pickup_year", year(col("pickup_date"))) \
@@ -109,8 +154,13 @@ final_df = final_df.withColumn("PU_Borough_sanitized", regexp_replace(col("PU_Bo
 
 logger.info(f"Final record count after all cleaning: {final_df.count()}")
 
-# --- Data Storage ---
-# Write the processed and validated data to ADLS Gen2, partitioned by the sanitized columns
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## Data Storage
+# MAGIC Write the processed and validated data to ADLS Gen2
+
+# COMMAND ----------
 logger.info(f"Writing processed data to: {output_path}")
 final_df.write \
     .mode("overwrite") \

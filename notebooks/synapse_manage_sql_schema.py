@@ -1,11 +1,15 @@
-# Synapse Spark Notebook: Manage SQL Schema
-# Migrated from AWS Glue: glue_manage_redshift_schema.py
-#
-# This notebook creates Azure SQL Database schema and tables:
-# - Reads processed data schema from ADLS Gen2
-# - Converts Spark types to T-SQL types
-# - Creates schema and table in Azure SQL Database
-# - Uses pyodbc for direct SQL connection
+# Databricks notebook source
+# MAGIC %md
+# MAGIC # Synapse Spark Notebook: Manage SQL Schema
+# MAGIC Migrated from AWS Glue: glue_manage_redshift_schema.py
+# MAGIC
+# MAGIC This notebook creates Azure SQL Database schema and tables:
+# MAGIC - Reads processed data schema from ADLS Gen2
+# MAGIC - Converts Spark types to T-SQL types
+# MAGIC - Creates schema and table in Azure SQL Database
+# MAGIC - Uses pyodbc for direct SQL connection
+
+# COMMAND ----------
 
 from pyspark.sql import SparkSession
 import pyodbc
@@ -15,7 +19,12 @@ import logging
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
 
-# --- Type Mapping: Spark to Azure SQL (T-SQL) ---
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## Type Mapping: Spark to Azure SQL (T-SQL)
+
+# COMMAND ----------
 TYPE_MAPPING = {
     'string': 'NVARCHAR(256)',
     'long': 'BIGINT',
@@ -32,6 +41,13 @@ TYPE_MAPPING = {
     'struct': 'NVARCHAR(MAX)',     # Structs stored as JSON strings
     'decimal': 'DECIMAL(18,2)'
 }
+
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## Helper Functions
+
+# COMMAND ----------
 
 def get_sql_type(spark_type):
     """Convert Spark type to Azure SQL type"""
@@ -68,7 +84,12 @@ END
 """
     return ddl
 
-# --- Notebook Parameters ---
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## Notebook Parameters
+
+# COMMAND ----------
 try:
     storage_account_name = getArgument("storage_account_name")
     sql_server = getArgument("sql_server")
@@ -88,15 +109,37 @@ except:
     sql_username = "sqladmin"
     sql_password = "YourPassword123!"
 
-# --- Configuration ---
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## Configuration
+
+# COMMAND ----------
 processed_container = "processed"
 processed_data_path = f"abfss://{processed_container}@{storage_account_name}.dfs.core.windows.net/fhvhv_trips/"
 
-# --- Initialize Spark Session ---
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## Initialize Spark Session
+
+# COMMAND ----------
+
 spark = SparkSession.builder.getOrCreate()
 
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## Main Execution
+# MAGIC 1. Get schema from processed data
+# MAGIC 2. Connect to Azure SQL Database
+# MAGIC 3. Create schema if not exists
+# MAGIC 4. Create table with proper column types
+
+# COMMAND ----------
+
 try:
-    # --- Get Schema from Processed Data ---
+    # Get Schema from Processed Data
     logger.info(f"Reading schema from processed data: {processed_data_path}")
     processed_df = spark.read.option("header", "true").csv(processed_data_path)
     schema = processed_df.schema
@@ -106,7 +149,7 @@ try:
 
     logger.info(f"Schema fields: {[f.name for f in schema.fields]}")
 
-    # --- Connect to Azure SQL Database ---
+    # Connect to Azure SQL Database
     logger.info(f"Connecting to Azure SQL: {sql_server}")
 
     # Connection string for Azure SQL
@@ -125,7 +168,7 @@ try:
     conn.autocommit = True
     cursor = conn.cursor()
 
-    # --- Create Schema if Not Exists ---
+    # Create Schema if Not Exists
     logger.info(f"Creating schema if not exists: {sql_schema}")
     cursor.execute(f"""
         IF NOT EXISTS (SELECT * FROM sys.schemas WHERE name = '{sql_schema}')
@@ -134,7 +177,7 @@ try:
         END
     """)
 
-    # --- Generate and Execute CREATE TABLE DDL ---
+    # Generate and Execute CREATE TABLE DDL
     ddl = create_table_ddl(sql_schema, sql_table, schema)
 
     logger.info("Executing CREATE TABLE statement:")
