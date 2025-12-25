@@ -1,0 +1,181 @@
+{
+  "name": "synapse_validate_data",
+  "properties": {
+    "nbformat": 4,
+    "nbformat_minor": 2,
+    "bigDataPool": {
+      "referenceName": "sparkpool",
+      "type": "BigDataPoolReference"
+    },
+    "sessionProperties": {
+      "driverMemory": "28g",
+      "driverCores": 4,
+      "executorMemory": "28g",
+      "executorCores": 4,
+      "numExecutors": 2
+    },
+    "metadata": {
+      "kernelspec": {
+        "name": "synapse_pyspark",
+        "display_name": "Synapse PySpark"
+      },
+      "language_info": {
+        "name": "python"
+      },
+      "description": "Validate processed data before loading to Azure SQL"
+    },
+    "cells": [
+      {
+        "cell_type": "markdown",
+        "metadata": {},
+        "source": [
+          "# Synapse Spark Notebook: Validate Data\n",
+          "Migrated from AWS Glue: glue_validate_data.py\n",
+          "\n",
+          "This notebook validates processed data before loading to Azure SQL:\n",
+          "- Reads processed trip data from ADLS Gen2\n",
+          "- Validates PULocationID and DOLocationID against master lookup\n",
+          "- Writes failed records to validation failures container\n",
+          "- Raises exception if validation fails"
+        ]
+      },
+      {
+        "cell_type": "code",
+        "metadata": {},
+        "source": [
+          "from pyspark.sql import SparkSession\n",
+          "from pyspark.sql.functions import col, lit\n",
+          "import logging\n",
+          "\n",
+          "# Configure logging\n",
+          "logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')\n",
+          "logger = logging.getLogger(__name__)"
+        ],
+        "outputs": [],
+        "execution_count": null
+      },
+      {
+        "cell_type": "code",
+        "metadata": {
+          "tags": ["parameters"]
+        },
+        "source": [
+          "# --- Notebook Parameters ---\n",
+          "storage_account_name = \"stadataopsdev\""
+        ],
+        "outputs": [],
+        "execution_count": null
+      },
+      {
+        "cell_type": "code",
+        "metadata": {},
+        "source": [
+          "# --- Configuration ---\n",
+          "raw_container = \"raw\"\n",
+          "processed_container = \"processed\"\n",
+          "validation_container = \"validation-failures\"\n",
+          "\n",
+          "# ADLS Gen2 paths\n",
+          "processed_data_path = f\"abfss://{processed_container}@{storage_account_name}.dfs.core.windows.net/fhvhv_trips/\"\n",
+          "taxi_zones_path = f\"abfss://{raw_container}@{storage_account_name}.dfs.core.windows.net/taxi_zone_lookup.csv\"\n",
+          "failure_output_path = f\"abfss://{validation_container}@{storage_account_name}.dfs.core.windows.net/fhvhv_trips/\"\n",
+          "\n",
+          "logger.info(f\"Starting data validation for data in: {processed_data_path}\")\n",
+          "logger.info(f\"Master taxi zone data location: {taxi_zones_path}\")\n",
+          "logger.info(f\"Validation failure output path: {failure_output_path}\")"
+        ],
+        "outputs": [],
+        "execution_count": null
+      },
+      {
+        "cell_type": "code",
+        "metadata": {},
+        "source": [
+          "# --- Data Loading ---\n",
+          "# Load the processed trip data from ADLS Gen2\n",
+          "try:\n",
+          "    logger.info(\"Loading processed FHVHV trip data...\")\n",
+          "    processed_trip_df = spark.read.option(\"header\", \"true\").csv(processed_data_path)\n",
+          "    # Ensure location IDs are treated as the correct type for joining\n",
+          "    processed_trip_df = processed_trip_df.withColumn(\"PULocationID\", col(\"PULocationID\").cast(\"integer\")) \\\n",
+          "                                         .withColumn(\"DOLocationID\", col(\"DOLocationID\").cast(\"integer\"))\n",
+          "except Exception as e:\n",
+          "    logger.error(f\"Error loading processed data from {processed_data_path}. Please ensure the path is correct and data exists.\")\n",
+          "    raise e\n",
+          "\n",
+          "# Load the taxi zone lookup table (master data)\n",
+          "try:\n",
+          "    logger.info(\"Loading taxi zone lookup data...\")\n",
+          "    zones_df = spark.read.option(\"header\", \"true\").csv(taxi_zones_path)\n",
+          "    # Select and cast the LocationID for accurate joining\n",
+          "    zone_ids_df = zones_df.select(col(\"LocationID\").cast(\"integer\")).distinct()\n",
+          "except Exception as e:\n",
+          "    logger.error(f\"Error loading taxi zone lookup data from {taxi_zones_path}.\")\n",
+          "    raise e"
+        ],
+        "outputs": [],
+        "execution_count": null
+      },
+      {
+        "cell_type": "code",
+        "metadata": {},
+        "source": [
+          "# --- Validation Logic ---\n",
+          "logger.info(\"Performing validation checks...\")\n",
+          "\n",
+          "# Rule 1: PULocationID must exist in the master zone lookup table\n",
+          "# Use a left anti join to find trips where PULocationID is not in the zone lookup\n",
+          "invalid_pickup_locations_df = processed_trip_df.join(\n",
+          "    zone_ids_df,\n",
+          "    processed_trip_df[\"PULocationID\"] == zone_ids_df[\"LocationID\"],\n",
+          "    \"left_anti\"\n",
+          ").withColumn(\"validation_error\", lit(\"Invalid PULocationID\"))\n",
+          "\n",
+          "# Rule 2: DOLocationID must exist in the master zone lookup table\n",
+          "# Use a left anti join to find trips where DOLocationID is not in the zone lookup\n",
+          "invalid_dropoff_locations_df = processed_trip_df.join(\n",
+          "    zone_ids_df,\n",
+          "    processed_trip_df[\"DOLocationID\"] == zone_ids_df[\"LocationID\"],\n",
+          "    \"left_anti\"\n",
+          ").withColumn(\"validation_error\", lit(\"Invalid DOLocationID\"))\n",
+          "\n",
+          "# Combine all invalid records into a single DataFrame\n",
+          "invalid_records_df = invalid_pickup_locations_df.unionByName(invalid_dropoff_locations_df).distinct()"
+        ],
+        "outputs": [],
+        "execution_count": null
+      },
+      {
+        "cell_type": "code",
+        "metadata": {},
+        "source": [
+          "# --- Validation Outcome ---\n",
+          "invalid_count = invalid_records_df.count()\n",
+          "\n",
+          "if invalid_count > 0:\n",
+          "    logger.error(f\"VALIDATION FAILED: Found {invalid_count} records with invalid LocationIDs.\")\n",
+          "\n",
+          "    # Show a sample of invalid records in the logs\n",
+          "    logger.info(\"Sample of invalid records:\")\n",
+          "    invalid_records_df.show(20, truncate=False)\n",
+          "\n",
+          "    # Write the failed records to ADLS Gen2 for analysis\n",
+          "    logger.info(f\"Writing {invalid_count} invalid records to: {failure_output_path}\")\n",
+          "    invalid_records_df.write \\\n",
+          "        .mode(\"overwrite\") \\\n",
+          "        .option(\"header\", \"true\") \\\n",
+          "        .csv(failure_output_path)\n",
+          "\n",
+          "    # Raise an exception to mark the job as 'Failed'\n",
+          "    raise Exception(f\"{invalid_count} records failed validation. See logs and output at {failure_output_path} for details.\")\n",
+          "else:\n",
+          "    logger.info(\"VALIDATION SUCCESSFUL: All PULocationID and DOLocationID values are valid.\")\n",
+          "\n",
+          "logger.info(\"Validation job completed.\")"
+        ],
+        "outputs": [],
+        "execution_count": null
+      }
+    ]
+  }
+}

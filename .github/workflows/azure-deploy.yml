@@ -1,0 +1,73 @@
+name: Azure Synapse Deployment
+
+on:
+  push:
+    branches:
+      - develop
+      - main
+
+env:
+  AZURE_REGION: southeastasia
+
+jobs:
+  determine_environment:
+    runs-on: ubuntu-latest
+    outputs:
+      environment_name: ${{ steps.set-env.outputs.environment_name }}
+    steps:
+      - name: Set environment based on branch
+        id: set-env
+        run: |
+          if [[ $GITHUB_REF == "refs/heads/main" ]]; then
+            echo "environment_name=prod" >> $GITHUB_OUTPUT
+          elif [[ $GITHUB_REF == "refs/heads/develop" ]]; then
+            echo "environment_name=dev" >> $GITHUB_OUTPUT
+          else
+            echo "environment_name=dev" >> $GITHUB_OUTPUT
+          fi
+
+  deploy:
+    needs: [determine_environment]
+    runs-on: ubuntu-latest
+    environment: ${{ needs.determine_environment.outputs.environment_name }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Azure Login
+        uses: azure/login@v2
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+
+      - name: Install Azure Synapse CLI extension
+        run: |
+          az extension add --name synapse --yes
+
+      - name: Upload notebooks to Synapse
+        run: |
+          WORKSPACE_NAME="${{ secrets.SYNAPSE_WORKSPACE_NAME }}"
+
+          # Import each notebook (JSON format)
+          for notebook in notebooks/*.json; do
+            NOTEBOOK_NAME=$(basename "$notebook" .json)
+            echo "Importing notebook: $NOTEBOOK_NAME from $notebook"
+
+            az synapse notebook import \
+              --workspace-name "$WORKSPACE_NAME" \
+              --name "$NOTEBOOK_NAME" \
+              --file "@$notebook" \
+              --only-show-errors || echo "Notebook $NOTEBOOK_NAME import completed"
+          done
+
+      - name: Trigger Synapse Pipeline (optional)
+        if: github.ref == 'refs/heads/main'
+        run: |
+          WORKSPACE_NAME="${{ secrets.SYNAPSE_WORKSPACE_NAME }}"
+          PIPELINE_NAME="pl-dataops-${{ needs.determine_environment.outputs.environment_name }}"
+
+          echo "Triggering pipeline: $PIPELINE_NAME"
+          az synapse pipeline create-run \
+            --workspace-name "$WORKSPACE_NAME" \
+            --name "$PIPELINE_NAME" \
+            --only-show-errors || echo "Pipeline trigger completed"

@@ -1,0 +1,5 @@
+# Python dependencies for Azure Synapse Spark notebooks
+# These are installed in the Spark pool via library_requirement
+
+pyodbc==5.1.0
+azure-identity==1.15.0
